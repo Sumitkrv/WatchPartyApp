@@ -1,0 +1,63 @@
+services:
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_SOCKET_URL: ${VITE_SOCKET_URL:-}
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${WATCH_PARTY_PORT:-8080}:8080"
+    networks:
+      edge:
+        ipv4_address: ${WATCH_PARTY_PROXY_IP:-172.31.238.2}
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+
+  backend:
+    build: ./backend
+    init: true
+    env_file:
+      - path: ./backend/.env.container
+        required: false
+    environment:
+      PORT: "3000"
+      STORAGE_MODE: redis
+      REDIS_URL: redis://redis:6379
+      REDIS_PREFIX: ${REDIS_PREFIX:-watch-party}
+      ALLOWED_FRONTEND_ORIGINS: ${ALLOWED_FRONTEND_ORIGINS:-http://localhost:${WATCH_PARTY_PORT:-8080},http://127.0.0.1:${WATCH_PARTY_PORT:-8080}}
+      TRUSTED_PROXY_IPS: ${WATCH_PARTY_PROXY_IP:-172.31.238.2}
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks: [edge, data]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    security_opt: [no-new-privileges:true]
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    networks: [data]
+    restart: unless-stopped
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  redis-data:
+
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: ${WATCH_PARTY_PROXY_SUBNET:-172.31.238.0/28}
+          ip_range: ${WATCH_PARTY_DYNAMIC_IP_RANGE:-172.31.238.8/29}
+  data:

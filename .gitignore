@@ -1,0 +1,14 @@
+
+node_modules/
+.env
+.env.*
+!.env.example
+dist/
+build/
+coverage/
+*.log
+.playwright-browsers/
+test-results/
+playwright-report/
+Watch-Party-Analysis.pdf
+docs/INTERVIEW_PREPARATION.md

@@ -1,170 +1,182 @@
-# 🎬 YouTube Watch Party System
+# YouTube Watch Party
 
-A modern, full-stack, real-time **YouTube Watch Party Web Application** allowing multiple users to watch YouTube videos in synchronized harmony. When a host or moderator plays, pauses, seeks, or changes the video, every participant in the room follows in real time.
+Watch Party is a real-time web app for groups watching the same YouTube video. Guests join with a room code or an invitation link. The room shares a playback timeline, participant roles, chat, and a queue.
 
-Built with **React (Vite) + TailwindCSS** on the frontend, and an **Object-Oriented Node.js + Express + Socket.IO** architecture on the backend.
+## Problem
 
----
+Sending a video link leaves each viewer with an independent player. People start at different times, miss seeks and pauses, and lose their place on refresh. Watch Party keeps one authoritative timeline per room, then reconciles each viewer's embedded player with that timeline as network and player conditions change.
 
-## 🌟 Key Features
+## Features and status
 
-### 1. Real-Time Playback Synchronization
-- **Play & Pause Sync**: When the host or moderator pauses or resumes, all party participants' players react instantly.
-- **Seek / Scrub Synchronization**: Scrubbing the video slider or jumping ±10 seconds broadcasts the seek position to all participants.
-- **Change Video Sync**: Load any YouTube video via full URL, short URL, or Video ID with instant room-wide synchronization.
-- **Late-Joiner State Synchronization (`sync_state`)**: When a participant joins an ongoing room, the server calculates the elapsed playback time and sends the exact video and timestamp so they start in sync without drift.
-- **Manual Catch-Up ("Sync with Host")**: A dedicated one-click button for participants to re-synchronize in case of network throttle or background tab sleep.
+| Status | Scope |
+| --- | --- |
+| Implemented and exercised | Room creation, invitation URLs, guest sessions, host and moderator controls, host transfer, server-authoritative playback, manual sync, bounded chat, and a shared video queue. |
+| Implemented and exercised | Reconnect and refresh recovery, Redis-backed shared state, cross-instance broadcasts, Docker Compose, local load tests, and a Redis-backed CI configuration. |
+| Implemented with limits | Automatic queue progression depends on an authorized player reporting the end. Chat replay is bounded. The embed is subject to YouTube availability, browser autoplay, and buffering. |
+| Prepared | A manual, CI-gated release workflow and production deployment instructions. Hosted deployment and production TLS verification are pending. |
 
-### 2. Role-Based Access Control (RBAC) & Server-Side Enforcement
-Each watch room maintains strict roles with server-side authorization:
+## Screenshots
 
-| Role | Who Assigns | Permissions |
-| :--- | :--- | :--- |
-| 👑 **Host** | Auto (Room Creator) | Full control: Play, Pause, Seek, Change Video, Assign/Promote Roles, Kick Participants, Transfer Host leadership. |
-| 🛡️ **Moderator** | Host | Play, Pause, Seek, Change Video. |
-| 👤 **Participant** | Default for joiners | Watch only; playback controls locked. Can chat and send reactions. |
+![Watch Party landing page](docs/screenshots/landing-desktop.png)
 
-> **Security Guarantee**: Role enforcement is handled on the backend in `socketHandler.js` and `Room.js`. Any event emitted by an unauthorized client is rejected with an `error_message` notification.
+![Watch Party room on desktop](docs/screenshots/room-desktop.png)
 
-### 3. Room Management & Shareable Invite Links
-- **Create Party**: Auto-generates unique room codes or lets users choose custom party IDs.
-- **Join Party**: Simple room code entry or **one-click direct invite links** (`?room=WATCH-XXXX`).
-- **Transfer Host**: Host can pass room ownership to any active participant.
-- **Remove Participant (Kick)**: Host can kick disruptive users; kicked users are notified and cleanly returned to the lobby.
+[Tablet room](docs/screenshots/room-tablet.png) · [Mobile room](docs/screenshots/room-mobile.png)
 
-### 4. Live Text Chat & Floating Animated Emoji Reactions (Bonus Features)
-- **In-Room Live Chat**: Real-time messaging with participant role badges and timestamps.
-- **Floating Emoji Reactions**: Participants can click ❤️, 🔥, 😂, 👏, 🍿, 🎉 to send floating animated emoji bursts over the video stream.
+These are existing project screenshots. The browser tests substitute a deterministic player for the actual YouTube embed.
 
----
+## Stack and layout
 
-## 🏗️ Architecture & OOP Design
+- **Frontend** React, React Router, Vite, JavaScript, Tailwind CSS, React Icons, Socket.IO Client, and the YouTube IFrame Player API.
+- **Backend** Node.js 24 LTS, Express, Socket.IO, ioredis, and the Socket.IO Redis adapter.
+- **Verification and delivery** Node's test runner, Vitest, React Testing Library, Playwright, Docker, Nginx, Redis, and GitHub Actions.
 
-### Backend Object-Oriented Structure
-```
-backend/
-├── models/
-│   ├── Participant.js    # Encapsulates user state, socket ID, role, and permission checkers
-│   ├── Room.js           # Manages room lifecycle, participants Map, playback state, and RBAC logic
-│   └── RoomManager.js    # Singleton managing active rooms and socket-to-room mappings
-├── socketHandler.js      # Decoupled WebSocket event dispatching and permission validation
-├── server.js             # Express app, CORS, HTTP & Socket.IO server initialization
-└── test_backend.js       # Automated test suite for backend models & RBAC
-```
+| Path | Purpose |
+| --- | --- |
+| `frontend/src/pages/` | Home, invitation entry, and room lifecycle |
+| `frontend/src/components/` | Player, participant roster, room actions, chat, queue, and shared controls |
+| `frontend/src/youtube/` | URL parsing, API startup, player lifecycle, and timeline reconciliation |
+| `backend/server.js`, `app.js` | Process startup, shutdown, guest-session HTTP endpoint, health and readiness |
+| `backend/socketServer.js`, `socketHandler.js`, `roomPermissions.js` | Transport and authentication, event dispatch, and room authorization |
+| `backend/roomManager.js`, `playbackService.js`, `roomChat.js`, `videoQueue.js` | Room domain rules |
+| `backend/memoryStorage.js`, `redisStorage.js` | Local storage and distributed storage |
+| `backend/test/`, `frontend/test/`, `frontend/e2e/` | Unit, real Socket.IO integration, and browser tests |
+| `backend/performance/`, `backend/scripts/` | Local workload and Compose smoke check |
+| `compose.yaml`, `frontend/nginx/`, `.github/workflows/` | Container topology, reverse proxy, CI, and optional release |
 
-### Flow Diagram
-```
-  [ Client (Host) ]                    [ Node.js + Socket.IO Server ]               [ Client (Participant) ]
-          |                                          |                                         |
-          | --- join_room (isCreator: true) --------> |                                         |
-          | <--- sync_state (initial video) --------- |                                         |
-          |                                          | <--- join_room (isCreator: false) ------ |
-          |                                          | ---- sync_state (calculated time) -----> |
-          |                                          | ---- user_joined (broadcast) ----------> |
-          |                                          |                                         |
-          | --- play / pause / seek (time) ---------> |                                         |
-          |     [Server checks: canControlPlayback?] |                                         |
-          |                                          | ---- play / pause / seek --------------> |
-          |                                          |                                         |
-          | --- assign_role (target, "moderator") --> |                                         |
-          |     [Server checks: isHost?]             |                                         |
-          |                                          | ---- role_assigned --------------------> |
-```
+## Run locally
 
----
+Use Node.js 24 LTS. In two separate terminals, run these commands from the repository root. Copy an example environment file only if your local `.env` is missing. On PowerShell, use `Copy-Item .env.example .env` in place of `cp`.
 
-## 📡 WebSocket Event API Reference
-
-| Event Name | Direction | Payload | Description |
-| :--- | :--- | :--- | :--- |
-| `join_room` | Client ➔ Server | `{ roomId, username, isCreator }` | User joins; assigned Host if creator/first, else Participant. |
-| `leave_room` | Client ➔ Server | `{ roomId }` | User leaves room. |
-| `sync_state` | Server ➔ Client | `{ playState, currentTime, videoId, hostId }` | Sends current computed playback state to client. |
-| `play` | Client ➔ Server | `{ roomId, time }` | Host/Moderator resumes playback; broadcasts to room. |
-| `pause` | Client ➔ Server | `{ roomId, time }` | Host/Moderator pauses playback; broadcasts to room. |
-| `seek` | Client ➔ Server | `{ roomId, time }` | Host/Moderator scrubs timeline; broadcasts to room. |
-| `change_video`| Client ➔ Server | `{ roomId, videoId }` | Host/Moderator changes video; broadcasts to room. |
-| `assign_role` | Client ➔ Server | `{ roomId, userId, role }` | Host promotes/demotes participant (`moderator` \| `participant`). |
-| `remove_participant` | Client ➔ Server | `{ roomId, userId }` | Host removes participant from party. |
-| `transfer_host` | Client ➔ Server | `{ roomId, userId }` | Host transfers leadership to another participant. |
-| `user_joined` | Server ➔ Client | `{ username, userId, role, participants }` | Broadcast when someone joins. |
-| `user_left` | Server ➔ Client | `{ username, userId, participants }` | Broadcast when someone leaves or disconnects. |
-| `role_assigned` | Server ➔ Client | `{ userId, username, role, participants }` | Broadcast when a role is modified. |
-| `participant_removed` | Server ➔ Client | `{ userId, kicked, participants }` | Broadcast / direct notification on kick. |
-| `send_message` | Client ➔ Server | `{ roomId, message }` | Sends live chat message. |
-| `new_message` | Server ➔ Client | `{ id, userId, username, role, message, timestamp }` | Broadcasts chat message. |
-| `send_reaction` | Client ➔ Server | `{ roomId, emoji }` | Sends animated emoji reaction. |
-| `new_reaction` | Server ➔ Client | `{ id, userId, username, emoji, timestamp }` | Broadcasts floating emoji reaction. |
-
----
-
-## 🚀 Getting Started (Local Setup)
-
-### Prerequisites
-- Node.js (v18 or higher)
-- npm (v9 or higher)
-
-### 1. Backend Setup
-```bash
+```sh
 cd backend
-npm install
-node server.js
-```
-The backend server starts on `http://localhost:3000`.
-
-### 2. Frontend Setup
-```bash
-cd frontend
-npm install
+npm ci
+cp .env.example .env
 npm run dev
 ```
-The frontend dev server starts on `http://localhost:5173`.
 
----
+```sh
+cd frontend
+npm ci
+cp .env.example .env
+npm run dev
+```
 
-## 🧪 Testing Multi-Tab Synchronization
+Open **http://localhost:5173**. The backend defaults to **http://localhost:3000** and starts in memory mode. To run Redis alone for development, see the [Redis guide](docs/REDIS.md).
 
-1. Open `http://localhost:5173` in **Tab 1**:
-   - Enter your name (e.g. `Alice`) and click **"Create & Host Watch Party"**.
-   - Notice you are given the 👑 **Host** badge and full controls.
-2. Open `http://localhost:5173` in **Tab 2** (or in an Incognito window):
-   - Enter name (e.g. `Bob`) and enter the room code created in Tab 1 (or use the copied Invite Link).
-   - Notice Bob is given the 👤 **Participant** badge and player controls are locked.
-3. Test **Play / Pause / Seek**:
-   - Press Play or scrub the timeline in Tab 1. Watch Tab 2 follow seamlessly in real time!
-4. Test **Promote to Moderator**:
-   - In Tab 1, click the shield icon next to Bob to promote him to 🛡️ **Moderator**.
-   - Tab 2 receives an instant toast notification and Bob's playback controls unlock!
-5. Test **Live Chat & Reactions**:
-   - Send chat messages and click reaction emojis (🔥, 🎉) — enjoy the floating animations on both screens.
-6. Test **Kick Participant**:
-   - In Tab 1, click the kick icon next to Bob. Tab 2 receives a notification and is redirected to the lobby.
+### Run with Docker
 
----
+Start Docker with Linux containers and Compose 2.24 or later. From the repository root:
 
-## 🌐 Deployment Guide
+```sh
+docker compose up --build
+```
 
-### Deploying to Render / Railway (Recommended)
-1. **Backend**:
-   - Create a new **Web Service** pointing to the `backend/` directory.
-   - Build command: `npm install`
-   - Start command: `node server.js`
-   - Environment variables: `PORT=3000`
-2. **Frontend**:
-   - Create a new **Static Site** on Render or Vercel pointing to `frontend/`.
-   - Build command: `npm run build`
-   - Output directory: `dist`
-   - Environment variable: `VITE_SOCKET_URL=https://your-backend-service.onrender.com`
+Open **http://localhost:8080**. Nginx serves the frontend and proxies the same-origin backend requests. `/health` checks the frontend server and `/ready` reports backend readiness. `docker compose down` stops the stack and retains the Redis volume.
 
----
+### Environment
 
-## 💡 Code Understanding & Interview Preparedness
+| Location | Settings |
+| --- | --- |
+| `backend/.env` | `PORT`, `STORAGE_MODE`, exact `ALLOWED_FRONTEND_ORIGINS`, and `REDIS_URL` when using Redis. `REDIS_PREFIX` isolates environments. The example lists retention, capacity, rate, and logging settings. |
+| `frontend/.env` | `VITE_SOCKET_URL` is the public backend origin compiled into the frontend. Leave it empty for same-origin proxying. The `VITE_SYNC_*` variables tune the interval, drift thresholds, and cooldown. |
+| Root `.env` | Optional Compose settings such as `WATCH_PARTY_PORT` and `REDIS_PORT`. Compose supports an optional `backend/.env.container` for backend tuning. |
 
-1. **How does Socket.IO enable real-time sync?**
-   - Socket.IO establishes a persistent bidirectional WebSocket connection between client and server. Instead of periodic polling, events like `play`, `pause`, and `seek` are pushed with sub-50ms latency.
-2. **How does Late-Joiner sync prevent video drift?**
-   - When a user joins midway through a video, the server computes the elapsed time since playback started (`currentTime + (Date.now() - lastUpdatedTime) / 1000`) and dispatches `sync_state` so the new user starts at the exact second as everyone else.
-3. **How is Role-Based Security enforced?**
-   - Rather than trusting the UI, the server inspects the socket's associated `Participant` model on every privileged event (`play`, `pause`, `seek`, `change_video`, `assign_role`, `remove_participant`). If the user does not possess `host` or `moderator` privileges, the action is rejected.
-4. **How are echo loops prevented on the player?**
-   - When receiving a remote sync event from WebSockets, the player temporarily sets an `isRemoteSyncRef` flag to suppress emitting reciprocal play/pause/seek events back to the server.
+Keep actual environment files out of version control and frontend builds free of secrets. See the [complete environment reference](docs/DEPLOYMENT.md#runtime-and-build-settings).
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Browser["React browser"] -->|"HTTP and Socket.IO"| Edge["Nginx or hosting edge"]
+    Edge --> Node["Express and Socket.IO"]
+    Node --> Rules["Validation, permissions, and room rules"]
+    Rules --> Memory["Process-local storage"]
+    Rules --> Redis["Redis state and leases"]
+    Node <-->|"live broadcasts across instances"| Adapter["Socket.IO Redis adapter"]
+    Browser -->|"media and player API"| YouTube["YouTube IFrame Player"]
+```
+
+### Create and join a room
+
+```mermaid
+sequenceDiagram
+    participant Host
+    participant Backend
+    participant Store
+    participant Guest
+    Host->>Backend: POST /guest-session and authenticate socket
+    Host->>Backend: create-room with display name
+    Backend->>Store: Generate code and create host membership
+    Backend-->>Host: Room snapshot and stable guest ID
+    Host-->>Guest: Share /room/CODE
+    Guest->>Backend: Authenticate and join-room
+    Backend->>Store: Validate and commit membership
+    Backend-->>Guest: Room snapshot and stable guest ID
+    Backend-->>Host: Updated participants
+```
+
+### Synchronize playback
+
+```mermaid
+sequenceDiagram
+    participant Host
+    participant Server
+    participant Viewer
+    participant Player as Viewer iframe
+    Viewer->>Server: playback-clock
+    Server-->>Viewer: Server timestamp
+    Host->>Server: Authorized playback action
+    Server->>Server: Compute transition and increment version
+    Server-->>Viewer: playback-state with version and timestamp
+    Viewer->>Viewer: Estimate server time and target position
+    Viewer->>Player: Cue, seek, play, or pause when needed
+```
+
+### Reconnect
+
+A disconnect reserves the seat for the configured grace period, normally 30 seconds. The returning browser authenticates with its tab-scoped guest credential and requests `resume-room`. The backend restores the latest room snapshot. Chat is fetched separately and merged by message ID. After expiry, a connected moderator takes precedence over a participant for host succession. Redis leases allow another backend to detect a process crash and apply the grace period. [Architecture and recovery flow](docs/ARCHITECTURE.md)
+
+## Socket contract
+
+Authenticate with `auth.token` from `POST /guest-session`. Requests send one object and receive structured acknowledgements. The client consumes `participants`, `playback-state`, `queue-state`, `chat-message`, `room-ended`, and `guest-session-ended`. [Complete event and error reference](docs/SOCKET_EVENTS.md)
+
+| Action | Host | Moderator | Participant |
+| --- | --- | --- | --- |
+| Read room state, chat, and add to queue | Yes | Yes | Yes |
+| Play, pause, seek, and report the end | Yes | Yes |  |
+| Change video or speed, reorder, remove from queue, and skip | Yes |  |  |
+| Remove another member | Moderator or participant | Participant only |  |
+| Grant or revoke moderator, transfer host, close room | Yes |  |  |
+| Leave own room | Yes | Yes | Yes |
+
+The server checks membership, role, and moderation target. Ownership transfer requires a connected target. Room switch and resume rules are documented with the event contract.
+
+## Redis data model
+
+Keys use `<REDIS_PREFIX>:v1:`. Room hashes hold metadata, ordered membership, playback, chat, and queue data. A set and hash index rooms and guest membership. Expiring credential and lease keys, presence records, and sorted deadline sets manage eligibility and cleanup. A shared revision guards optimistic commits. The Redis adapter distributes live events and authenticated snapshots repair missed updates. [Key layout and concurrency](docs/REDIS.md#storage-and-transactions)
+
+## Security
+
+Guest identities use server-issued bearer credentials with expiry and revocation. Browser origins are checked separately from authentication. The backend validates request shapes and checks permissions before changing room state. Chat renders as text. Production operation requires HTTPS/WSS, trusted proxies, and private authenticated Redis. Invitations allow anyone who obtains the room code to attempt entry. [Security controls and open limitations](docs/SECURITY.md)
+
+## Testing and measured performance
+
+- **Backend** `npm test` in `backend`. Set `REDIS_TEST_URL` to run the Redis cases.
+- **Frontend** `npm run lint`, `npm test`, `npm run build`, and `npm run test:e2e` in `frontend`. Install the Playwright browsers first.
+- **Container stack** `npm run test:compose` in `backend` with Compose running. Run `npm run test:load` for the loopback workload. [Testing guide](docs/TESTING.md)
+
+In earlier recorded 15-second local trials with 100 clients and about 13.3 accepted actions per second, one memory backend delivered 2,000 of 2,000 expected broadcasts with playback/chat p95 of **4.12/6.01 ms**. Two Redis-backed processes delivered 2,000 of 2,000 in each of two runs, with p95 ranges of **36.22–40.21 ms** for playback and **22.36–46.23 ms** for chat. The workstation, fixed traffic rate, and Redis configuration bound these observations. Production capacity and real video drift remain unmeasured. [Measured performance report](docs/PERFORMANCE.md)
+
+## Limits and future work
+
+- Guest-session bans apply to the credential. Account identity, authenticated invite codes, and persistent chat are future options.
+- The Redis implementation targets one primary endpoint. A global revision can produce contention across unrelated rooms. Per-room revisions and Redis failover testing are future work.
+- Authorized browsers report video completion. An unavailable or restricted embed may need a host skip. Autoplay, ads, buffering, and keyframe seeks can cause temporary drift. [Synchronization details](docs/SYNCHRONIZATION.md)
+- Hosted TLS, protected release execution, broader accessibility testing, and a production soak test remain open. [Final audit](docs/FINAL_AUDIT.md)
+
+## Attribution and licensing
+
+The project credits **Pari Tiwari**. Videos stream through the YouTube IFrame Player API, and rights to embedded videos remain with their respective owners. The backend manifest declares ISC. A repository-wide license grant and individual artwork terms are unverified in this checkout. [Project author](https://github.com/Pari-t23) · [YouTube IFrame Player API](https://developers.google.com/youtube/iframe_api_reference)
+
+[Interview preparation and demo](docs/INTERVIEW_PREPARATION.md)

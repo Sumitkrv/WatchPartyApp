@@ -1,0 +1,63 @@
+name: Deploy production
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Request a production release of this default-branch commit
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: watch-party-production
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: inputs.confirm && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: production
+    steps:
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Request deployment of the tested commit
+        env:
+          DEPLOY_ENABLED: ${{ vars.DEPLOY_ENABLED }}
+          DEPLOY_HOOK_URL: ${{ vars.DEPLOY_HOOK_URL }}
+          DEPLOY_HOOK_TOKEN: ${{ secrets.DEPLOY_HOOK_TOKEN }}
+        run: |
+          node --input-type=module <<'JS'
+          const { DEPLOY_ENABLED, DEPLOY_HOOK_URL, DEPLOY_HOOK_TOKEN, GITHUB_REPOSITORY, GITHUB_SHA } = process.env
+          if (DEPLOY_ENABLED !== 'true' || !DEPLOY_HOOK_TOKEN || !URL.canParse(DEPLOY_HOOK_URL)) {
+            console.error('The production deployment integration is disabled or incomplete.')
+            process.exit(1)
+          }
+          const url = new URL(DEPLOY_HOOK_URL)
+          if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+            console.error('The release endpoint must be an HTTPS URL without URL credentials, query, or fragment.')
+            process.exit(1)
+          }
+          try {
+            const response = await fetch(url, {
+              method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20_000),
+              headers: { Authorization: `Bearer ${DEPLOY_HOOK_TOKEN}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ repository: GITHUB_REPOSITORY, sha: GITHUB_SHA })
+            })
+            if (!response.ok) throw new Error('Rejected')
+            console.log('The release controller accepted the deployment request.')
+          } catch {
+            console.error('The release controller could not accept the deployment request.')
+            process.exitCode = 1
+          }
+          JS

@@ -1,298 +1,240 @@
-const roomManager = require('./models/RoomManager');
+const { authorizeRoomAction } = require("./roomPermissions")
+const { appError, storageBusyError, internalError, reply } = require("./appErrors")
+const { validateSocketPayload } = require("./requestValidation")
+const { serverTime } = require("./playbackService")
 
-function socketHandler(io) {
-  io.on('connection', (socket) => {
-    console.log(`[Socket] User connected: ${socket.id}`);
+const ROOM_PREFIX = "watch-party:"
 
-    // Helper to leave current room if socket is already in one
-    const handleLeaveRoom = (roomId) => {
-      const room = roomId ? roomManager.getRoom(roomId) : roomManager.findRoomBySocketId(socket.id);
-      if (!room) return;
-
-      const { removedParticipant, newHost } = room.removeParticipant(socket.id);
-      socket.leave(room.roomId);
-      roomManager.untrackSocket(socket.id);
-
-      if (removedParticipant) {
-        console.log(`[Socket] User ${removedParticipant.username} left room ${room.roomId}`);
-        const participants = room.getParticipantsList();
-
-        io.to(room.roomId).emit('user_left', {
-          userId: socket.id,
-          username: removedParticipant.username,
-          participants
-        });
-
-        if (newHost) {
-          io.to(room.roomId).emit('role_assigned', {
-            userId: newHost.id,
-            username: newHost.username,
-            role: 'host',
-            participants
-          });
-        }
-
-        io.to(room.roomId).emit('participants', participants);
-      }
-
-      roomManager.cleanupRoomIfEmpty(room.roomId);
-    };
-
-    // 1. Join Room
-    const onJoinRoom = ({ roomId, username, isCreator }) => {
-      if (!roomId) {
-        socket.emit('error_message', { message: 'Room ID is required.' });
-        return;
-      }
-
-      const cleanRoomId = roomId.trim().toUpperCase();
-      // Leave any existing room first
-      handleLeaveRoom();
-
-      socket.join(cleanRoomId);
-      const room = roomManager.getOrCreateRoom(cleanRoomId);
-      const participant = room.addParticipant(socket.id, username, Boolean(isCreator));
-      roomManager.trackSocketRoom(socket.id, cleanRoomId);
-
-      console.log(`[Socket] ${participant.username} (${participant.role}) joined ${cleanRoomId}`);
-
-      const participants = room.getParticipantsList();
-      const state = room.getCurrentState();
-
-      // Send current playback state directly to the new joiner
-      socket.emit('sync_state', state);
-
-      // Broadcast new participant to the entire room
-      io.to(cleanRoomId).emit('user_joined', {
-        userId: socket.id,
-        username: participant.username,
-        role: participant.role,
-        participants
-      });
-
-      // Backward compatible participants broadcast
-      io.to(cleanRoomId).emit('participants', participants);
-    };
-
-    socket.on('join_room', onJoinRoom);
-    socket.on('join-room', onJoinRoom);
-
-    // 2. Leave Room
-    const onLeaveRoom = ({ roomId } = {}) => {
-      handleLeaveRoom(roomId);
-    };
-    socket.on('leave_room', onLeaveRoom);
-    socket.on('leave-room', onLeaveRoom);
-
-    // 3. Request Sync State (e.g. manual sync button or video recovery)
-    socket.on('sync_state', ({ roomId } = {}) => {
-      const room = roomId ? roomManager.getRoom(roomId) : roomManager.findRoomBySocketId(socket.id);
-      if (room) {
-        socket.emit('sync_state', room.getCurrentState());
-      }
-    });
-
-    // 4. Playback Control: PLAY
-    const onPlay = ({ roomId, time } = {}) => {
-      const room = roomId ? roomManager.getRoom(roomId) : roomManager.findRoomBySocketId(socket.id);
-      if (!room) return;
-
-      // Permission check: Host or Moderator only
-      if (!room.canControlPlayback(socket.id)) {
-        socket.emit('error_message', { message: 'Only Host and Moderators can play/pause the video.' });
-        return;
-      }
-
-      room.updatePlayback('play', time);
-      io.to(room.roomId).emit('play', { time: room.currentTime });
-    };
-    socket.on('play', onPlay);
-
-    // 5. Playback Control: PAUSE
-    const onPause = ({ roomId, time } = {}) => {
-      const room = roomId ? roomManager.getRoom(roomId) : roomManager.findRoomBySocketId(socket.id);
-      if (!room) return;
-
-      // Permission check: Host or Moderator only
-      if (!room.canControlPlayback(socket.id)) {
-        socket.emit('error_message', { message: 'Only Host and Moderators can play/pause the video.' });
-        return;
-      }
-
-      room.updatePlayback('pause', time);
-      io.to(room.roomId).emit('pause', { time: room.currentTime });
-    };
-    socket.on('pause', onPause);
-
-    // 6. Playback Control: SEEK
-    const onSeek = ({ roomId, time } = {}) => {
-      const room = roomId ? roomManager.getRoom(roomId) : roomManager.findRoomBySocketId(socket.id);
-      if (!room) return;
-
-      // Permission check: Host or Moderator only
-      if (!room.canControlPlayback(socket.id)) {
-        socket.emit('error_message', { message: 'Only Host and Moderators can seek the video.' });
-        return;
-      }
-
-      if (typeof time !== 'number') return;
-
-      room.updatePlayback('seek', time);
-      // Broadcast seek to everyone else in the room
-      socket.to(room.roomId).emit('seek', { time });
-    };
-    socket.on('seek', onSeek);
-
-    // 7. Playback Control: CHANGE VIDEO
-    const onChangeVideo = ({ roomId, videoId } = {}) => {
-      const room = roomId ? roomManager.getRoom(roomId) : roomManager.findRoomBySocketId(socket.id);
-      if (!room) return;
-
-      // Permission check: Host or Moderator only
-      if (!room.canControlPlayback(socket.id)) {
-        socket.emit('error_message', { message: 'Only Host and Moderators can change the video.' });
-        return;
-      }
-
-      if (!videoId) return;
-
-      room.changeVideo(videoId);
-      io.to(room.roomId).emit('change_video', { videoId });
-      io.to(room.roomId).emit('change-video', { videoId });
-    };
-    socket.on('change_video', onChangeVideo);
-    socket.on('change-video', onChangeVideo);
-
-    // 8. Host Capability: ASSIGN ROLE (promote/demote)
-    socket.on('assign_role', ({ roomId, userId, role }) => {
-      const room = roomId ? roomManager.getRoom(roomId) : roomManager.findRoomBySocketId(socket.id);
-      if (!room) return;
-
-      const result = room.assignRole(socket.id, userId, role);
-      if (!result.success) {
-        socket.emit('error_message', { message: result.message });
-        return;
-      }
-
-      const participants = room.getParticipantsList();
-      io.to(room.roomId).emit('role_assigned', {
-        userId,
-        username: result.target.username,
-        role: result.target.role,
-        participants
-      });
-      io.to(room.roomId).emit('participants', participants);
-    });
-
-    // 9. Host Capability: REMOVE PARTICIPANT (Kick)
-    const onRemoveParticipant = ({ roomId, userId }) => {
-      const room = roomId ? roomManager.getRoom(roomId) : roomManager.findRoomBySocketId(socket.id);
-      if (!room) return;
-
-      if (!room.canManageRoom(socket.id)) {
-        socket.emit('error_message', { message: 'Only the Host can remove participants.' });
-        return;
-      }
-
-      if (userId === socket.id) {
-        socket.emit('error_message', { message: 'Cannot remove yourself. Leave room instead.' });
-        return;
-      }
-
-      const targetSocket = io.sockets.sockets.get(userId);
-      const { removedParticipant } = room.removeParticipant(userId);
-
-      if (removedParticipant) {
-        const participants = room.getParticipantsList();
-
-        // Notify target user specifically that they were removed
-        if (targetSocket) {
-          targetSocket.leave(room.roomId);
-          roomManager.untrackSocket(userId);
-          targetSocket.emit('participant_removed', {
-            userId,
-            kicked: true,
-            message: 'You have been removed from the room by the host.'
-          });
-        }
-
-        // Broadcast to remaining participants
-        io.to(room.roomId).emit('participant_removed', {
-          userId,
-          username: removedParticipant.username,
-          participants
-        });
-        io.to(room.roomId).emit('participants', participants);
-      }
-    };
-    socket.on('remove_participant', onRemoveParticipant);
-    socket.on('remove-user', onRemoveParticipant);
-
-    // 10. Host Capability: TRANSFER HOST
-    socket.on('transfer_host', ({ roomId, userId }) => {
-      const room = roomId ? roomManager.getRoom(roomId) : roomManager.findRoomBySocketId(socket.id);
-      if (!room) return;
-
-      const result = room.transferHost(socket.id, userId);
-      if (!result.success) {
-        socket.emit('error_message', { message: result.message });
-        return;
-      }
-
-      const participants = room.getParticipantsList();
-      io.to(room.roomId).emit('host_transferred', {
-        previousHostId: socket.id,
-        newHostId: userId,
-        newHostName: result.newHost.username,
-        participants
-      });
-      io.to(room.roomId).emit('participants', participants);
-    });
-
-    // 11. Bonus: LIVE TEXT CHAT
-    socket.on('send_message', ({ roomId, message }) => {
-      const room = roomId ? roomManager.getRoom(roomId) : roomManager.findRoomBySocketId(socket.id);
-      if (!room) return;
-
-      const participant = room.getParticipant(socket.id);
-      if (!participant) return;
-
-      const cleanMsg = (message || '').trim();
-      if (!cleanMsg) return;
-
-      const chatItem = room.addChatMessage(
-        socket.id,
-        participant.username,
-        participant.role,
-        cleanMsg
-      );
-
-      io.to(room.roomId).emit('new_message', chatItem);
-    });
-
-    // 12. Bonus: LIVE EMOJI REACTIONS
-    socket.on('send_reaction', ({ roomId, emoji }) => {
-      const room = roomId ? roomManager.getRoom(roomId) : roomManager.findRoomBySocketId(socket.id);
-      if (!room) return;
-
-      const participant = room.getParticipant(socket.id);
-      const reactionItem = {
-        id: `${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-        userId: socket.id,
-        username: participant ? participant.username : 'Someone',
-        emoji: emoji || '❤️',
-        timestamp: Date.now()
-      };
-
-      io.to(room.roomId).emit('new_reaction', reactionItem);
-    });
-
-    // Disconnect handling
-    socket.on('disconnect', () => {
-      console.log(`[Socket] User disconnected: ${socket.id}`);
-      handleLeaveRoom();
-    });
-  });
+function roomTransport(io, roomId, audience) {
+  return io.to(audience === undefined ? ROOM_PREFIX + roomId : audience.length ? audience : "watch-party:no-audience")
 }
 
-module.exports = socketHandler;
+function updateRoster(io, room, chatMessages = [], audience) {
+  const transport = roomTransport(io, room.id, audience)
+  if (room.rosterVersion === undefined) transport.emit("participants", room.participants, room.id)
+  else transport.emit("participants", room.participants, room.id, room.rosterVersion)
+  for (const message of chatMessages) transport.emit("chat-message", message, room.id)
+}
+
+function registerSocketHandlers(io, socket, rooms, {
+  activeSockets, cancelReconnectGrace, lookupTitle, revokeSession, sessionIsActive, storage, recordSocketResult
+}) {
+  const guest = socket.data.guest
+  const { userId, expiresAt } = guest
+  const invalidSession = () => appError("INVALID_GUEST_SESSION", "A valid guest session is required.")
+  let pending = Promise.resolve()
+  let queued = 0
+
+  function run(event, payload, work) {
+    if (storage) return storage.run(socket, event, payload, work)
+    if (!sessionIsActive()) return { response: invalidSession() }
+    return work({
+      rooms, guest, now: serverTime(),
+      ownerFor: id => activeSockets?.get(id)?.id
+    })
+  }
+
+  function unsubscribe(socketId, departure, audience) {
+    if (!departure) return
+    if (socketId === socket.id) socket.leave(ROOM_PREFIX + departure.roomId)
+    else if (socketId) io.in(socketId).socketsLeave(ROOM_PREFIX + departure.roomId)
+    if (departure.remainingRoom) updateRoster(io, departure.remainingRoom, departure.chatMessages, audience?.(departure.roomId))
+  }
+
+  function register(event, handler, { requireAck = false, protect = false, finish } = {}) {
+    socket.on(event, (...args) => {
+      const acknowledge = typeof args.at(-1) === "function" ? args.pop() : undefined
+      if (requireAck && !acknowledge) return
+      if (queued >= 64 && event !== "revoke-guest-session") {
+        return reply(acknowledge, appError("RATE_LIMITED", "Too many pending room requests. Please try again."))
+      }
+      queued++
+      pending = pending.then(async () => {
+        try {
+          if (socket.connected === false) return
+          await dispatch(args, acknowledge)
+        } finally {
+          queued--
+        }
+      })
+    })
+
+    async function dispatch(args, acknowledge) {
+      function respond(result) {
+        recordSocketResult?.(event, result)
+        reply(acknowledge, result)
+      }
+      try {
+        if (args.length !== 1) return respond(appError("INVALID_PAYLOAD", "Send one request object."))
+        const validated = validateSocketPayload(event, args[0])
+        if (!validated.ok) return respond(validated)
+        const payload = validated.payload
+        const execute = () => run(event, payload, context => {
+          let actor
+          if (protect) {
+            const authorization = authorizeRoomAction(context.rooms, {
+              roomId: payload.roomId, userId, action: event, targetId: payload.targetId,
+              subscribed: socket.rooms.has(ROOM_PREFIX + payload.roomId)
+            })
+            if (!authorization.ok) return { response: authorization }
+            actor = authorization.actor
+          }
+          const effects = { before: [], after: [] }
+          const response = handler(context, payload, effects, actor) ?? { ok: true, roomId: payload.roomId }
+          return { response, effects }
+        })
+
+        const { response, effects, departure, audience } = await execute()
+        if (departure?.remainingRoom) updateRoster(io, departure.remainingRoom, departure.chatMessages, audience?.(departure.roomId))
+        for (const effect of effects?.before ?? []) await effect()
+        const result = finish && response.ok ? await finish(response, execute) : response
+        respond(result)
+        for (const effect of effects?.after ?? []) effect()
+        if (result.error?.code === "LEASE_LOST") socket.conn.close()
+        if (result.error?.code === "SESSION_REPLACED") {
+          socket.emit("guest-session-ended", { reason: "replaced", message: result.error.message })
+          socket.disconnect(true)
+        }
+      } catch (error) {
+        if (error.storageBusy) return respond(storageBusyError())
+        respond(error.storageUnavailable
+          ? appError("STORAGE_UNAVAILABLE", "Shared storage is temporarily unavailable. Please try again.")
+          : internalError(event))
+      }
+    }
+  }
+
+  function confirmMembership(result, effects, audience) {
+    if (result.error) return result
+    const { room, previous, changed, chatMessages } = result
+    effects.before.push(async () => {
+      unsubscribe(socket.id, previous, audience)
+      if (socket.connected === false) return
+      await socket.join(ROOM_PREFIX + room.id)
+      cancelReconnectGrace?.(userId)
+    })
+    if (changed) effects.after.push(() => updateRoster(io, room, chatMessages, audience?.(room.id)))
+    return { ok: true, room, userId }
+  }
+
+  register("create-room", ({ rooms: state, audience }, { username, roomName }, effects) =>
+    confirmMembership(state.createRoom(userId, username, roomName || username + "'s room", expiresAt), effects, audience), { requireAck: true })
+  register("join-room", ({ rooms: state, audience }, { roomId, username }, effects) =>
+    confirmMembership(state.joinRoom(roomId, userId, username, expiresAt), effects, audience), { requireAck: true })
+  register("resume-room", ({ rooms: state, audience }, { roomId }, effects) =>
+    confirmMembership(state.resumeRoom(roomId, userId), effects, audience), { requireAck: true })
+
+  register("leave-room", ({ rooms: state, audience }, { roomId }, effects) => {
+    // Reconnect recovery can release its own reservation before joining the transport room.
+    const auth = authorizeRoomAction(state, { roomId, userId, subscribed: true, action: "leave-room" })
+    if (!auth.ok && auth.error.code !== "NOT_IN_ROOM") return auth
+    if (auth.ok) {
+      const departure = state.leaveRoom(userId, roomId)
+      effects.before.push(() => {
+        unsubscribe(socket.id, departure, audience)
+        cancelReconnectGrace?.(userId)
+      })
+    }
+    return { ok: true, roomId }
+  }, { requireAck: true })
+
+  function publishPlayback(roomId, result, effects, audience) {
+    if (!result.ok) return result
+    effects.before.push(() => {
+      const transport = roomTransport(io, roomId, audience?.(roomId))
+      if (result.queue) transport.emit("playback-state", result.state, roomId, result.queue)
+      else transport.emit("playback-state", result.state, roomId)
+    })
+    return { ...result, roomId }
+  }
+
+  for (const event of ["play", "pause", "seek", "change-video", "set-playback-rate"]) {
+    register(event, ({ rooms: state, audience }, payload, effects) =>
+      publishPlayback(payload.roomId, state.updatePlayback(payload.roomId, event, payload), effects, audience), { protect: true })
+  }
+  for (const event of ["skip-video", "video-ended"]) {
+    register(event, ({ rooms: state, audience }, payload, effects) =>
+      publishPlayback(payload.roomId, state.advanceQueue(payload.roomId, event, payload), effects, audience), { protect: true })
+  }
+
+  function publishQueue(roomId, result, effects, audience) {
+    if (!result.ok) return result
+    if (result.changed) effects.before.push(() => roomTransport(io, roomId, audience?.(roomId)).emit("queue-state", result.queue, roomId))
+    return { ok: true, roomId, queue: result.queue }
+  }
+
+  register("add-queue-video", ({ rooms: state, audience }, { roomId, videoId }, effects) =>
+    publishQueue(roomId, state.addQueueVideo(roomId, videoId, userId), effects, audience), { protect: true })
+  register("remove-queue-video", ({ rooms: state, audience }, { roomId, itemId }, effects) =>
+    publishQueue(roomId, state.removeQueueVideo(roomId, itemId), effects, audience), { protect: true })
+  register("move-queue-video", ({ rooms: state, audience }, { roomId, itemId, toIndex, queueVersion }, effects) =>
+    publishQueue(roomId, state.moveQueueVideo(roomId, itemId, toIndex, queueVersion), effects, audience), { protect: true })
+  register("get-queue-video-title", ({ rooms: state }, { roomId, itemId }) => {
+    const item = state.getQueueItem(roomId, itemId)
+    if (!item) return appError("QUEUE_ITEM_NOT_FOUND", "That video is no longer in the queue.")
+    return { ok: true, roomId, itemId, videoId: item.videoId }
+  }, {
+    protect: true,
+    async finish({ roomId, itemId, videoId }, execute) {
+      const title = await lookupTitle(videoId)
+      const { response } = await execute()
+      return response.ok ? { ok: true, roomId, itemId, title } : response
+    }
+  })
+
+  register("get-playback-state", ({ rooms: state }, { roomId }) =>
+    ({ ok: true, roomId, state: state.getPlayback(roomId) }), { protect: true })
+  register("get-room-state", ({ rooms: state }, { roomId }) =>
+    ({ ok: true, room: state.getSnapshot(roomId), messages: state.getChatHistory(roomId) }), { protect: true })
+  register("get-chat-history", ({ rooms: state }, { roomId }) =>
+    ({ ok: true, roomId, messages: state.getChatHistory(roomId) }), { protect: true })
+  register("send-chat-message", ({ rooms: state, guest: author, audience }, payload, effects, actor) => {
+    const { roomId } = payload
+    const result = state.sendChatMessage(roomId, actor, author, payload)
+    if (!result.ok) return result
+    if (!result.duplicate) effects.before.push(() => roomTransport(io, roomId, audience?.(roomId)).emit("chat-message", result.message, roomId))
+    return { ...result, roomId }
+  }, { protect: true })
+
+  register("playback-clock", ({ now }) => ({ ok: true, serverTime: now }))
+  register("revoke-guest-session", (_context, _payload, effects) => {
+    if (storage) effects.after.push(revokeSession)
+    else revokeSession()
+    return { ok: true }
+  })
+
+  register("set-moderator", ({ rooms: state, audience }, { roomId, targetId, enabled }, effects) => {
+    const { room, chatMessages } = state.setModerator(roomId, targetId, enabled)
+    effects.before.push(() => updateRoster(io, room, chatMessages, audience?.(roomId)))
+  }, { protect: true })
+
+  register("remove-member", ({ rooms: state, ownerFor, audience }, { roomId, targetId }, effects) => {
+    const departure = state.removeMember(roomId, targetId)
+    if (departure?.error) return departure
+    const target = ownerFor(targetId)
+    effects.before.push(() => {
+      cancelReconnectGrace?.(targetId)
+      unsubscribe(target, departure, audience)
+      if (target) io.to(target).emit("room-ended", { roomId, reason: "removed", message: "You were removed from this room." })
+    })
+  }, { protect: true })
+
+  register("transfer-host", ({ rooms: state, audience }, { roomId, targetId }, effects) => {
+    const { room, chatMessages } = state.transferHost(roomId, targetId)
+    effects.before.push(() => updateRoster(io, room, chatMessages, audience?.(roomId)))
+  }, { protect: true })
+
+  register("close-room", ({ rooms: state, ownerFor }, { roomId }, effects) => {
+    for (const memberId of state.closeRoom(roomId)) {
+      const target = ownerFor(memberId)
+      effects.before.push(() => {
+        cancelReconnectGrace?.(memberId)
+        if (!target) return
+        io.in(target).socketsLeave(ROOM_PREFIX + roomId)
+        io.to(target).emit("room-ended", { roomId, reason: "closed", message: "The host closed this room." })
+      })
+    }
+  }, { protect: true })
+}
+
+module.exports = { registerSocketHandlers, updateRoster }
