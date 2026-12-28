@@ -175,8 +175,3 @@ In earlier recorded 15-second local trials with 100 clients and about 13.3 accep
 - Authorized browsers report video completion. An unavailable or restricted embed may need a host skip. Autoplay, ads, buffering, and keyframe seeks can cause temporary drift. [Synchronization details](docs/SYNCHRONIZATION.md)
 - Hosted TLS, protected release execution, broader accessibility testing, and a production soak test remain open. [Final audit](docs/FINAL_AUDIT.md)
 
-## Attribution and licensing
-
-The project credits **Pari Tiwari**. Videos stream through the YouTube IFrame Player API, and rights to embedded videos remain with their respective owners. The backend manifest declares ISC. A repository-wide license grant and individual artwork terms are unverified in this checkout. [Project author](https://github.com/Pari-t23) · [YouTube IFrame Player API](https://developers.google.com/youtube/iframe_api_reference)
-
-[Interview preparation and demo](docs/INTERVIEW_PREPARATION.md)
