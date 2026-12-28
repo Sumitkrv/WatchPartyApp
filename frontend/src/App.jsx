@@ -3,6 +3,7 @@ import { LuArrowUpRight } from "react-icons/lu"
 import Home from "./pages/Home"
 import WatchRoom from "./pages/WatchRoom"
 import { ActionLink, Brand } from "./components/ui"
+import { ROOM_ROUTE } from "./roomRequests"
 
 export default function App() {
   const isHome = useLocation().pathname === "/"
@@ -24,7 +25,8 @@ export default function App() {
       <main id="main-content" tabIndex={-1}>
         <Routes>
           <Route path="/" element={<Home />} />
-          <Route path="/room/:roomId" element={<WatchRoom />} />
+          <Route path={ROOM_ROUTE} element={<WatchRoom />} />
+          <Route path="/room/*" element={<WatchRoom />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>

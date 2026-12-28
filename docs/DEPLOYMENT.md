@@ -60,6 +60,12 @@ Keep credentials in the hosting platform's secret store or in a local ignored en
 
 For forwarded client IPs in production, let the trusted immediate proxy set the final `X-Forwarded-For` address from a source it validates. If a managed proxy sits in front of Nginx, configure Nginx's real-IP handling for the provider's published addresses before forwarding client IPs to the backend. [Security audit](SECURITY-AUDIT.md)
 
+## Vercel frontend
+
+Set the Vercel project's Root Directory to `frontend`, the Framework Preset to Vite, the Build Command to `npm run build`, and the Output Directory to `dist`. The included `frontend/vercel.json` serves the SPA for `/room` and `/room/...` requests.
+
+Set `VITE_SOCKET_URL` in the Vercel environment to the public HTTPS origin of the running backend. Add the exact frontend origin, such as `https://watch-party-app-iota.vercel.app`, to the backend's `ALLOWED_FRONTEND_ORIGINS`. Add any preview origins you use for testing to the appropriate backend allowlist. Apply backend environment changes and deploy a new frontend build for changes to `VITE_SOCKET_URL` to take effect.
+
 ## CI and optional deployment
 
 CI uses Node 24 and the two lockfiles. Every push and pull request runs Redis-backed integration tests, frontend lint, unit tests, a production build, both Playwright engines with a mocked player, and `npm audit --audit-level=high` for each package. The container job runs after those checks, builds the Compose stack, verifies the live proxy and readiness, and checks graceful shutdown.

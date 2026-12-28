@@ -1,7 +1,7 @@
 import { createElement, useRef, useState } from "react"
 import { useNavigate } from "react-router"
 import { LuArrowRight, LuLink, LuListVideo, LuMessagesSquare, LuPlus, LuRadio, LuRefreshCw, LuUsersRound } from "react-icons/lu"
-import { getSavedUsername, normalizeRoomCode, requestRoom, saveUsername, USERNAME_MAX_LENGTH } from "../roomRequests"
+import { getSavedUsername, normalizeRoomCode, requestRoom, roomPath, saveUsername, USERNAME_MAX_LENGTH } from "../roomRequests"
 import { ActionLink, Brand, Button, Card, ConfirmDialog, Input, Notice } from "../components/ui"
 
 const FEATURES = [
@@ -58,7 +58,7 @@ export default function Home() {
     }
 
     saveUsername(name)
-    navigate("/room/" + result.room.id)
+    navigate(roomPath(result.room.id))
   }
 
   function joinRoom(event) {
@@ -73,7 +73,7 @@ export default function Home() {
     }
 
     saveUsername(name)
-    navigate("/room/" + code)
+    navigate(roomPath(code))
   }
 
   async function endGuestSession() {

@@ -5,6 +5,7 @@ import { defineConfig, devices } from "@playwright/test"
 const cwd = fileURLToPath(new URL(".", import.meta.url))
 const frontendUrl = "http://127.0.0.1:4177"
 const backendUrl = "http://127.0.0.1:4178"
+const previewOutDir = "node_modules/.cache/watch-party-e2e"
 
 export default defineConfig({
   testDir: "./e2e",
@@ -23,7 +24,7 @@ export default defineConfig({
       env: { PORT: "4178", STORAGE_MODE: "memory", ALLOWED_FRONTEND_ORIGINS: frontendUrl }
     },
     {
-      cwd, command: "node node_modules/vite/bin/vite.js --configLoader native --host 127.0.0.1 --port 4177 --strictPort",
+      cwd, command: `npm run build -- --outDir ${previewOutDir} && node node_modules/vite/bin/vite.js preview --outDir ${previewOutDir} --host 127.0.0.1 --port 4177 --strictPort`,
       url: frontendUrl, env: { VITE_SOCKET_URL: backendUrl }
     }
   ]

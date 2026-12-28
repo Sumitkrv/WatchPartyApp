@@ -1,5 +1,7 @@
+import { generatePath } from "react-router"
 import { socket } from "./socket"
 
+export const ROOM_ROUTE = "/room/:roomId"
 export const USERNAME_MAX_LENGTH = 32
 const PLAYBACK_ACTIONS = new Set(["play", "pause", "seek", "change-video", "set-playback-rate", "skip-video", "video-ended"])
 const storagePrefix = "watch-party:room:" + (import.meta.env.VITE_SOCKET_URL || window.location.origin)
@@ -61,6 +63,10 @@ export function normalizeRoomCode(value) {
   if (typeof value !== "string") return null
   const code = value.trim().toUpperCase()
   return /^[A-Z0-9]{6}$/.test(code) ? code : null
+}
+
+export function roomPath(roomId) {
+  return generatePath(ROOM_ROUTE, { roomId })
 }
 
 function safeAcknowledgement(result) {

@@ -123,7 +123,7 @@ function RoomSession({ roomId }) {
           setError(result.error.message)
           return
         }
-        if (resuming) {
+        if (resuming || result.error.code === "ROOM_NOT_FOUND") {
           endMembership(result.error.message)
           return
         }
@@ -218,11 +218,13 @@ function RoomSession({ roomId }) {
         setConnection("failed")
         return
       }
-      setConnection(socket.active ? "reconnecting" : "failed")
+      if (socket.active) setConnection("reconnecting")
+      else handleReconnectFailed()
     }
 
     function handleReconnectFailed() {
       setConnection("failed")
+      setError("Couldn't reach the room server. Check your connection and try again in a moment.")
     }
 
     socket.on("participants", handleParticipants)
@@ -302,6 +304,7 @@ function RoomSession({ roomId }) {
 
     saveUsername(name)
     setError(null)
+    setConnection(socket.connected || !socket.active ? "connecting" : "reconnecting")
     setJoinName(name)
   }
 
@@ -393,7 +396,7 @@ function RoomSession({ roomId }) {
           </div>
         </div>
         <div className="flex min-w-0 flex-wrap items-start gap-2">
-          <RoomShare roomId={roomId} />
+          <RoomShare roomId={room.id} />
           <Button disabled={leaving} busy={leaving} onClick={() => setConfirmation("leave")}><LuDoorOpen aria-hidden="true" /> {leaving ? "Leaving…" : "Leave Room"}</Button>
           {role === "host" && <Button variant="quiet" className="text-rose-200" disabled={!inRoom} onClick={() => setConfirmation("close")}>Close Room</Button>}
         </div>

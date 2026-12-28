@@ -352,6 +352,7 @@ afterEach(async () => {
   localStorage.removeItem("username")
   sessionStorage.clear()
   delete navigator.clipboard
+  delete document.execCommand
   delete window.YT
   delete window.onYouTubeIframeAPIReady
   delete globalThis.IS_REACT_ACT_ENVIRONMENT
@@ -547,21 +548,22 @@ test("a direct invitation asks for a username and joins the URL's room", async (
   expect(players).toHaveLength(1)
 })
 
-test("an invalid invitation code stops before making a socket request", async () => {
-  await mount("/room/bad")
+test.each(["/room", "/room/", "/room/bad", "/room/PARTY2/extra", "/room/%2F"])("rejects malformed invitation %s before sending a room request", async path => {
+  await mount(path)
 
   expect(container.querySelector('[role="alert"]').textContent).toMatch(/six-character room code/)
   expect(socket.emitWithAck).not.toHaveBeenCalled()
   expect(players).toHaveLength(0)
 })
 
-test("a rejected join displays the acknowledgement message without mounting the player", async () => {
+test("a missing room displays the acknowledgement and a way back home", async () => {
   socket.emitWithAck.mockResolvedValue({ ok: false, error: { code: "ROOM_NOT_FOUND", message: "This room does not exist." } })
   await mount()
 
   expect(container.querySelector('[role="alert"]').textContent).toBe("This room does not exist.")
   expect(players).toHaveLength(0)
-  expect(button("Join Room")).toBeTruthy()
+  expect(button("Join Room")).toBeUndefined()
+  expect(container.querySelector('a[href="/"]').textContent).toContain("Back to Home")
 })
 
 test("copies the invitation and code and confirms explicit leave before returning Home", async () => {
@@ -571,6 +573,7 @@ test("copies the invitation and code and confirms explicit leave before returnin
 
   await act(async () => button("Copy Invitation Link").click())
   expect(clipboard.writeText).toHaveBeenCalledWith(new URL("/room/" + ROOM_ID, window.location.origin).href)
+  expect(container.querySelector('p[role="status"]').textContent).toBe("Invite link copied!")
   await act(async () => button("Copy Room Code").click())
   expect(clipboard.writeText).toHaveBeenCalledWith(ROOM_ID)
 
@@ -583,6 +586,29 @@ test("copies the invitation and code and confirms explicit leave before returnin
   expect(button("Create Room")).toBeTruthy()
   expect(player.destroy).toHaveBeenCalledTimes(1)
   expect(socket.disconnect).not.toHaveBeenCalled()
+})
+
+test("falls back to browser selection when clipboard access is denied and offers manual copying if it fails", async () => {
+  const invite = new URL("/room/" + ROOM_ID, window.location.origin).href
+  const writeText = vi.fn().mockRejectedValue(new DOMException("Clipboard denied", "NotAllowedError"))
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
+  document.execCommand = vi.fn(() => {
+    const field = document.querySelector("textarea[readonly]")
+    expect(field.value.slice(field.selectionStart, field.selectionEnd)).toBe(invite)
+    return true
+  }).mockReturnValueOnce(false)
+  await mount()
+
+  await act(async () => button("Copy Invitation Link").click())
+  expect(container.textContent).toContain("Couldn't copy the invite link.")
+  expect(container.querySelector('input[aria-label="Text to copy"]').value).toBe(invite)
+  expect(container.textContent).not.toContain("Invite link copied!")
+
+  await act(async () => button("Copy Invitation Link").click())
+  expect(document.execCommand).toHaveBeenCalledWith("copy")
+  expect(container.textContent).toContain("Invite link copied!")
+  expect(container.querySelector('input[aria-label="Text to copy"]')).toBeNull()
+  expect(document.querySelector("textarea[readonly]")).toBeNull()
 })
 
 test("ignores roster and playback packets scoped to a different room", async () => {
